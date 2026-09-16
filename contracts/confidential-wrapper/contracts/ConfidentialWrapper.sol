@@ -51,6 +51,10 @@ contract ConfidentialWrapper is
         bool _deprecated;
         address _pauser;
         EnumerableSet.AddressSet _observers;
+        /// @dev Test-only V5 slot. Written by {reinitializeV5} and read back by {dummy};
+        /// no contract logic depends on it. It exists to give the upgrade pipeline a
+        /// reinitializer bump with observable state behind it.
+        address _dummy;
     }
 
     // keccak256(abi.encode(uint256(keccak256("fhevm_protocol.storage.ConfidentialWrapperV3")) - 1)) & ~bytes32(uint256(0xff))
@@ -108,14 +112,17 @@ contract ConfidentialWrapper is
     /// @dev Thrown when attempting to add an observer that is already configured.
     error ObserverAlreadyConfigured(address observer);
 
+    /// @dev Emitted when the V5 dummy address is set to `dummy`.
+    event DummyUpdated(address indexed dummy);
+
     /// @dev ACL sentinel for delegating user-decryption access across all wrapper-owned handles.
     address public constant WILDCARD_CONTRACT = 0xFFfFfFffFFfffFFfFFfFFFFFffFFFffffFfFFFfF;
 
     /// @dev Every initializer entry point advances straight to this version, so the contract only
     /// ever rests in one of two states: freshly deployed via {initialize}, or upgraded via
-    /// {reinitializeV4}. Leaving a lower intermediate version reachable would let anyone call
+    /// {reinitializeV5}. Leaving a lower intermediate version reachable would let anyone call
     /// {initialize} on an already-owned proxy and seize ownership.
-    uint64 private constant REINITIALIZER_VERSION = 4;
+    uint64 private constant REINITIALIZER_VERSION = 5;
 
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
@@ -140,8 +147,9 @@ contract ConfidentialWrapper is
     /**
      * @notice Initializes the contract when deployed behind an empty proxy.
      * @dev Guarded by {onlyOnDeployment} so it can only run on a proxy whose initializer version is
-     * still zero. Advances the initializer version to V4 so older reinitializers cannot be replayed.
-     * Pass `address(0)` for `pauser_` to deploy with pausing disabled.
+     * still zero. Advances the initializer version to V5 so older reinitializers cannot be replayed.
+     * Pass `address(0)` for `pauser_` to deploy with pausing disabled. The V5 dummy slot takes no
+     * deploy-time argument; a fresh proxy starts with it unset.
      */
     /// @custom:oz-upgrades-validate-as-initializer
     function initialize(
@@ -158,23 +166,20 @@ contract ConfidentialWrapper is
         __ConfidentialWrapper_init(name_, symbol_, contractURI_, underlying_, owner_);
         __ConfidentialWrapperV3_init(blockedUsers, underlyingDenyListSelector);
         __ConfidentialWrapperV4_init(initialObservers, pauser_);
+        __ConfidentialWrapperV5_init(address(0));
     }
 
     /**
-     * @notice Re-initializes the contract from V3. Optionally seeds the observer set with
-     * `initialObservers`; reverts if the array contains a duplicate. Also sets the pauser. Pass 
-     * `address(0)` to disable pausing.
-     * @dev Seeds V4 state only, calling this directly from V1/V2 skips the V3
-     * initializer, leaving the underlying deny-list check disabled.
+     * @notice Re-initializes the contract from V4, writing `dummy_` to the V5 slot.
+     * @dev Test-only migration: `dummy_` drives no behaviour, it only gives this reinitializer
+     * bump state that can be read back after an upgrade. Seeds V5 state only, so calling this
+     * from below V4 skips the V3 and V4 initializers, leaving the underlying deny-list check
+     * disabled and the observer set and pauser unset.
      */
     /// @custom:oz-upgrades-unsafe-allow missing-initializer-call
     /// @custom:oz-upgrades-validate-as-initializer
-    function reinitializeV4(
-        address[] memory initialObservers,
-        address pauser_
-    ) public virtual onlyOwner reinitializer(REINITIALIZER_VERSION) {
-        __ConfidentialWrapperV4_init(initialObservers, pauser_);
-        __Pausable_init();
+    function reinitializeV5(address dummy_) public virtual onlyOwner reinitializer(REINITIALIZER_VERSION) {
+        __ConfidentialWrapperV5_init(dummy_);
     }
 
     function __ConfidentialWrapper_init(
@@ -223,6 +228,21 @@ contract ConfidentialWrapper is
             _addObserver(initialObservers[i]);
         }
         _setPauser(pauser_);
+    }
+
+    /**
+     * @dev V5-specific initialization logic. Writes the dummy address and nothing else; any value,
+     * including `address(0)`, is accepted.
+     */
+    /// @custom:oz-upgrades-unsafe-allow missing-initializer-call
+    function __ConfidentialWrapperV5_init(address dummy_) internal onlyInitializing {
+        _setDummy(dummy_);
+    }
+
+    /// @dev Returns the address written by {reinitializeV5}. Carries no meaning beyond exercising
+    /// the upgrade pipeline.
+    function dummy() public view virtual returns (address) {
+        return _getConfidentialWrapperV3Storage()._dummy;
     }
 
     /// @dev Adds `user` to the denylist.
@@ -409,6 +429,11 @@ contract ConfidentialWrapper is
             FHE.revokeUserDecryptionDelegation(observer, WILDCARD_CONTRACT);
             emit ObserverRemoved(observer);
         }
+    }
+
+    function _setDummy(address dummy_) internal {
+        _getConfidentialWrapperV3Storage()._dummy = dummy_;
+        emit DummyUpdated(dummy_);
     }
 
     function _setPauser(address pauser_) internal {

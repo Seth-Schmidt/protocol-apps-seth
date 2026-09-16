@@ -62,8 +62,8 @@ describe('ConfidentialWrapper Upgrade Chain', function () {
   }
 
   async function deployCurrentImplementation() {
-    await hre.run('task:deployConfidentialWrapperImpl', { versionTag: 'v4' });
-    const implDeployment = await hre.deployments.get(getConfidentialWrapperUpgradeImplName('v4'));
+    await hre.run('task:deployConfidentialWrapperImpl', { versionTag: 'v5' });
+    const implDeployment = await hre.deployments.get(getConfidentialWrapperUpgradeImplName('v5'));
     return implDeployment.address;
   }
 
@@ -72,8 +72,7 @@ describe('ConfidentialWrapper Upgrade Chain', function () {
     underlyingAddress: string,
     blockedAddresses: string[],
     selector: string,
-    initialObservers: string[],
-    pauser: string,
+    dummyAddress: string,
   ) {
     const wrapper: any = await hre.ethers.getContractAt(CONTRACT_NAME, proxyAddress);
 
@@ -88,11 +87,15 @@ describe('ConfidentialWrapper Upgrade Chain', function () {
     }
 
     expect(await wrapper.getUnderlyingDenyListSelector()).to.equal(selector);
-    expect(await wrapper.observers()).to.deep.equal(initialObservers);
 
-    // The pauser is whatever the reinitializeV4 calldata seeded, and the proxy comes out unpaused;
-    // rotating it leaves the deny-list selector it shares a storage slot with intact.
-    expect(await wrapper.pauser()).to.equal(pauser);
+    // reinitializeV5 seeds the dummy slot and nothing else, so the V4 state a V3 proxy never had
+    // stays empty.
+    expect(await wrapper.dummy()).to.equal(dummyAddress);
+    expect(await wrapper.observers()).to.deep.equal([]);
+
+    // No pauser is armed on this path, and the proxy comes out unpaused; rotating the pauser
+    // leaves the deny-list selector it shares a storage slot with intact.
+    expect(await wrapper.pauser()).to.equal(hre.ethers.ZeroAddress);
     expect(await wrapper.paused()).to.be.false;
     await expect(wrapper.connect(deployerSigner).setPauser(outsider.address))
       .to.emit(wrapper, 'PauserUpdated')
@@ -110,9 +113,10 @@ describe('ConfidentialWrapper Upgrade Chain', function () {
       .withArgs(outsider.address);
     await wrapper.connect(deployerSigner).unblockUser(user.address);
 
-    await expect(
-      wrapper.connect(deployerSigner).reinitializeV4([], hre.ethers.ZeroAddress),
-    ).to.be.revertedWithCustomError(wrapper, 'InvalidInitialization');
+    await expect(wrapper.connect(deployerSigner).reinitializeV5(hre.ethers.ZeroAddress)).to.be.revertedWithCustomError(
+      wrapper,
+      'InvalidInitialization',
+    );
   }
 
   before(async function () {
@@ -122,16 +126,13 @@ describe('ConfidentialWrapper Upgrade Chain', function () {
     deployerSigner = await hre.ethers.getSigner(deployer);
   });
 
-  it('upgrades from historical V3 to the current flat implementation, seeding observers and the pauser and preserving V3 state', async function () {
+  it('upgrades from historical V3 to the current flat implementation, seeding the V5 dummy and preserving V3 state', async function () {
     const underlying = await deployUnderlying();
     const underlyingAddress = await underlying.getAddress();
     const blockedAddresses = Array.from({ length: 2 }, () =>
       ethersUtils.getAddress(ethersUtils.hexlify(ethersUtils.randomBytes(20))),
     );
-    const initialObservers = Array.from({ length: 2 }, () =>
-      ethersUtils.getAddress(ethersUtils.hexlify(ethersUtils.randomBytes(20))),
-    );
-    const pauser = ethersUtils.getAddress(ethersUtils.hexlify(ethersUtils.randomBytes(20)));
+    const dummyAddress = ethersUtils.getAddress(ethersUtils.hexlify(ethersUtils.randomBytes(20)));
 
     const proxyAddress = await deployHistoricalV3Proxy(underlyingAddress, blockedAddresses, SELECTOR_CUSDC, true);
     const historicalV3ImplAddress = await hre.upgrades.erc1967.getImplementationAddress(proxyAddress);
@@ -140,24 +141,14 @@ describe('ConfidentialWrapper Upgrade Chain', function () {
 
     const wrapperV3: any = new hre.ethers.Contract(proxyAddress, oldConfidentialWrapperV3Artifact.abi, deployerSigner);
     const currentFactory = await hre.ethers.getContractFactory(CONTRACT_NAME, deployerSigner);
-    const reinitializeV4Data = currentFactory.interface.encodeFunctionData('reinitializeV4', [
-      initialObservers,
-      pauser,
-    ]);
-    await wrapperV3.connect(deployerSigner).upgradeToAndCall(currentImplAddress, reinitializeV4Data);
+    const reinitializeV5Data = currentFactory.interface.encodeFunctionData('reinitializeV5', [dummyAddress]);
+    await wrapperV3.connect(deployerSigner).upgradeToAndCall(currentImplAddress, reinitializeV5Data);
 
     expect(await hre.upgrades.erc1967.getImplementationAddress(proxyAddress)).to.equal(currentImplAddress);
-    await expectCurrentState(
-      proxyAddress,
-      underlyingAddress,
-      blockedAddresses,
-      SELECTOR_CUSDC,
-      initialObservers,
-      pauser,
-    );
+    await expectCurrentState(proxyAddress, underlyingAddress, blockedAddresses, SELECTOR_CUSDC, dummyAddress);
   });
 
-  // reinitializeV4 seeds V4 state only, so an upgrade cannot alter the deny-list config it inherits.
+  // reinitializeV5 seeds V5 state only, so an upgrade cannot alter the deny-list config it inherits.
   it('leaves V3 deny-list state untouched when upgrading', async function () {
     const underlying = await deployUnderlying();
     const underlyingAddress = await underlying.getAddress();
@@ -174,7 +165,7 @@ describe('ConfidentialWrapper Upgrade Chain', function () {
       .connect(deployerSigner)
       .upgradeToAndCall(
         currentImplAddress,
-        currentFactory.interface.encodeFunctionData('reinitializeV4', [[], hre.ethers.ZeroAddress]),
+        currentFactory.interface.encodeFunctionData('reinitializeV5', [hre.ethers.ZeroAddress]),
       );
 
     const wrapper: any = await hre.ethers.getContractAt(CONTRACT_NAME, proxyAddress);
@@ -209,7 +200,7 @@ describe('ConfidentialWrapper Upgrade Chain', function () {
       .connect(deployerSigner)
       .upgradeToAndCall(
         currentImplAddress,
-        currentFactory.interface.encodeFunctionData('reinitializeV4', [[], hre.ethers.ZeroAddress]),
+        currentFactory.interface.encodeFunctionData('reinitializeV5', [hre.ethers.ZeroAddress]),
       );
 
     // The legacy isSet bit is still set in storage (offset 4 of the packed V3 word) and is ignored.
@@ -228,9 +219,9 @@ describe('ConfidentialWrapper Upgrade Chain', function () {
     );
   });
 
-  // reinitializeV4 is onlyOwner: upgrade the implementation without running it, leaving the V4
-  // reinitializer live, then confirm a non-owner cannot seed observers through it.
-  it('reverts reinitializeV4 for non-owner callers', async function () {
+  // reinitializeV5 is onlyOwner: upgrade the implementation without running it, leaving the V5
+  // reinitializer live, then confirm a non-owner cannot drive it.
+  it('reverts reinitializeV5 for non-owner callers', async function () {
     const underlying = await deployUnderlying();
     const underlyingAddress = await underlying.getAddress();
 
@@ -241,7 +232,7 @@ describe('ConfidentialWrapper Upgrade Chain', function () {
     await wrapperV3.connect(deployerSigner).upgradeToAndCall(currentImplAddress, '0x');
 
     const wrapper: any = await hre.ethers.getContractAt(CONTRACT_NAME, proxyAddress);
-    await expect(wrapper.connect(outsider).reinitializeV4([], hre.ethers.ZeroAddress))
+    await expect(wrapper.connect(outsider).reinitializeV5(hre.ethers.ZeroAddress))
       .to.be.revertedWithCustomError(wrapper, 'OwnableUnauthorizedAccount')
       .withArgs(outsider.address);
   });

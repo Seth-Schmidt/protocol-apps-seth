@@ -123,17 +123,17 @@ contract UpgradeTest is BaseForkTest {
         }
     }
 
-    /// @notice Neither initializer is replayable after the upgrade (proxies are at version 4).
+    /// @notice Neither initializer is replayable after the upgrade (proxies are at HEAD's version).
     function test_ReinitializationBlocked_AllWrappers() public {
         address[] memory empty = new address[](0);
         for (uint256 i = 0; i < wrappers.length; i++) {
             address proxy = wrappers[i];
 
-            // reinitializeV4 is onlyOwner-gated ahead of its reinitializer check, so call as the
+            // reinitializeV5 is onlyOwner-gated ahead of its reinitializer check, so call as the
             // owner to prove the reinitializer is consumed rather than just tripping onlyOwner.
             vm.prank(_wrapper(proxy).owner());
             vm.expectRevert(Initializable.InvalidInitialization.selector);
-            _wrapper(proxy).reinitializeV4(empty, address(0));
+            _wrapper(proxy).reinitializeV5(address(0));
 
             vm.expectRevert(Initializable.InvalidInitialization.selector);
             _wrapper(proxy).initialize("", "", "", IERC20(address(0)), address(0), empty, bytes4(0), empty, address(0));
@@ -183,20 +183,19 @@ contract UpgradeTest is BaseForkTest {
         uint64 version = reinitializerVersion;
         assertGt(uint256(version), 1, "initialize did not advance past version 1");
 
-        // reinitializeV4 path: the live proxies already carry the version it targets, so each is
+        // reinitializeV5 path: the live proxies already carry the version it targets, so each is
         // rewound one below to drive HEAD's reinitializer rather than mainnet's past run of it.
-        address[] memory empty = new address[](0);
         for (uint256 i = 0; i < wrappers.length; i++) {
             address proxy = wrappers[i];
             vm.store(proxy, INITIALIZABLE_STORAGE, bytes32(uint256(version - 1)));
 
             vm.prank(_wrapperOwner(proxy));
-            _wrapper(proxy).reinitializeV4(empty, address(0));
+            _wrapper(proxy).reinitializeV5(address(0));
 
             assertEq(
                 uint256(_initializedVersion(proxy)),
                 uint256(version),
-                string.concat(_label(proxy), ": reinitializeV4 did not land where initialize does")
+                string.concat(_label(proxy), ": reinitializeV5 did not land where initialize does")
             );
         }
     }

@@ -137,14 +137,14 @@ abstract contract BaseForkTest is FhevmTest {
     /// proxy's pre-upgrade state is snapshotted first for {UpgradeTest}.
     /// @dev Every proxy is repointed at the fresh implementation whatever its live version, so the suite
     /// always drives HEAD's bytecode rather than mainnet's. Only the initializer call differs: a proxy
-    /// behind HEAD runs `reinitializeV4` as part of the swap, while one already at HEAD's version has no
+    /// behind HEAD runs `reinitializeV5` as part of the swap, while one already at HEAD's version has no
     /// migration left to replay and is upgraded with empty calldata. A proxy ahead of HEAD's reinitializer version
     /// is a stale checkout or a missed reinitializer bump, and fails rather than silently pointing the
     /// suite at older bytecode than mainnet runs.
     function _upgradeAllWrappersToLatest() internal {
         newImplementation = new ConfidentialWrapper();
         reinitializerVersion = _initializedVersion(_deployFreshProxy());
-        bytes memory reinitData = abi.encodeCall(ConfidentialWrapper.reinitializeV4, (new address[](0), address(0)));
+        bytes memory reinitData = abi.encodeCall(ConfidentialWrapper.reinitializeV5, (address(0)));
 
         for (uint256 i = 0; i < wrappers.length; i++) {
             address w = wrappers[i];

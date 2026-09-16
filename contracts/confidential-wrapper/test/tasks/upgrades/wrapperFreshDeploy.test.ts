@@ -59,10 +59,14 @@ describe('ConfidentialWrapper Fresh Deploy', function () {
       expect(await wrapper.pauser()).to.equal(pauser);
       expect(await wrapper.paused()).to.be.false;
 
+      // A fresh proxy takes no dummy argument, so the V5 slot starts unset
+      expect(await wrapper.dummy()).to.equal(hre.ethers.ZeroAddress);
+
       // Current reinitializer is locked and cannot replay
-      await expect(
-        wrapper.connect(this.deployer).reinitializeV4([], hre.ethers.ZeroAddress),
-      ).to.be.revertedWithCustomError(wrapper, 'InvalidInitialization');
+      await expect(wrapper.connect(this.deployer).reinitializeV5(hre.ethers.ZeroAddress)).to.be.revertedWithCustomError(
+        wrapper,
+        'InvalidInitialization',
+      );
 
       await expect(
         wrapper

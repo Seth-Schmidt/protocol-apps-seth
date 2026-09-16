@@ -24,8 +24,8 @@ contract PauseTest is BaseForkTest {
         disableHCUDepthLimit();
     }
 
-    /// @notice Live proxies come out of the upgrade unpaused, with the zero pauser the
-    /// `reinitializeV4` calldata seeded, so nobody can pause yet.
+    /// @notice Live proxies come out of the upgrade unpaused, still carrying the zero pauser from
+    /// their live state (`reinitializeV5` seeds only the V5 dummy), so nobody can pause yet.
     function test_PauserUnsetAfterUpgrade_AllWrappers() public {
         address anyone = makeAddr("anyone");
         for (uint256 i = 0; i < wrappers.length; i++) {
